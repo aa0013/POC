@@ -1,5 +1,6 @@
-yfinance
 pandas
 ta
 requests
 matplotlib
+websockets
+git+https://github.com/ChipaDevTeam/PocketOptionAPI.git
