@@ -1,4 +1,5 @@
 import os
+import asyncio
 import time
 from datetime import datetime, timezone, timedelta
 import smtplib
@@ -6,12 +7,21 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.image import MIMEImage
 import requests
-import yfinance as yf
 import pandas as pd
 import ta
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+import websockets
+from pocketoptionapi_async import AsyncPocketOptionClient
+
+# إصلاح توافق مكتبة websockets مع بايثون الحديث
+_orig_connect = websockets.connect
+def _patched_connect(*args, **kwargs):
+    if 'extra_headers' in kwargs:
+        kwargs['additional_headers'] = kwargs.pop('extra_headers')
+    return _orig_connect(*args, **kwargs)
+websockets.connect = _patched_connect
 
 # ================= 1. إعدادات الإيميل =================
 SENDER_EMAIL = "aa0032bdula@gmail.com"
@@ -22,48 +32,50 @@ RECEIVER_EMAIL = "aa0032bdula@gmail.com"
 TELEGRAM_TOKEN = "9260031526:AAEVuG8cM595Xcm56-nRP_5oi9ahddpMVts"
 TELEGRAM_CHAT_ID = "620712460"
 
+# ================= 3. إعدادات Pocket Option =================
+SSID = r'42["auth",{"session":"fc946c65f3b48d3e05dad23eef786e3a","isDemo":0,"uid":73832595,"platform":1}]'
+IS_DEMO = False
+
 TG_BASE = "https://api.telegram" + ".org/bot" + TELEGRAM_TOKEN
 SMTP_HOST = "smtp.gmail" + ".com"
 
-# ================= 3. قائمة الأصول (فوركس، شركات أمريكية، ذهب، نفط، كريبتو) =================
-ASSETS = {
-    # أزواج الفوركس الرئيسية والثانوية
-    "EURUSD=X": "EUR/USD", "GBPUSD=X": "GBP/USD", "USDJPY=X": "USD/JPY",
-    "USDCHF=X": "USD/CHF", "AUDUSD=X": "AUD/USD", "USDCAD=X": "USD/CAD",
-    "NZDUSD=X": "NZD/USD", "EURGBP=X": "EUR/GBP", "EURJPY=X": "EUR/JPY",
-    "GBPJPY=X": "GBP/JPY", "AUDJPY=X": "AUD/JPY", "CADJPY=X": "CAD/JPY",
-    "CHFJPY=X": "CHF/JPY", "EURAUD=X": "EUR/AUD", "EURCAD=X": "EUR/CAD",
-    "GBPAUD=X": "GBP/AUD", "GBPCAD=X": "GBP/CAD", "AUDCAD=X": "AUD/CAD",
-    # الشركات والأسهم العالمية
-    "AAPL": "Apple", "MSFT": "Microsoft", "GOOGL": "Google", "AMZN": "Amazon",
-    "TSLA": "Tesla", "META": "Meta (Facebook)", "NVDA": "Nvidia", "NFLX": "Netflix",
-    "AMD": "AMD", "INTC": "Intel", "CSCO": "Cisco", "MCD": "McDonald's",
-    "BA": "Boeing", "JPM": "JPMorgan", "V": "Visa", "WMT": "Walmart",
-    # المعادن والعملات الرقمية (تعمل في عطلة نهاية الأسبوع أيضاً)
-    "GC=F": "Gold (الذهب)", "CL=F": "Crude Oil (النفط)",
-    "BTC-USD": "Bitcoin", "ETH-USD": "Ethereum"
-}
+ASSETS = [
+    # --- أزواج العملات الرئيسية والثانوية OTC ---
+    "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "USDCHF_otc", "AUDUSD_otc",
+    "USDCAD_otc", "NZDUSD_otc", "EURGBP_otc", "EURJPY_otc", "GBPJPY_otc",
+    "AUDJPY_otc", "CADJPY_otc", "CHFJPY_otc", "NZDJPY_otc", "EURAUD_otc",
+    "EURCAD_otc", "EURCHF_otc", "EURNZD_otc", "GBPAUD_otc", "GBPCAD_otc",
+    "GBPCHF_otc", "GBPNZD_otc", "AUDCAD_otc", "AUDCHF_otc", "AUDNZD_otc",
+    "CADCHF_otc", "NZDCAD_otc", "NZDCHF_otc",
+    # --- عملات إضافية وعربية/آسيوية OTC ---
+    "AEDCNY_otc", "USDVND_otc", "USDRUB_otc", "USDBRL_otc", "USDINR_otc",
+    "USDIDR_otc", "USDMXN_otc", "USDPHP_otc", "USDPKR_otc", "USDSGD_otc",
+    "USDTHB_otc", "USDTRY_otc", "USDZAR_otc", "USDEGP_otc", "SARCNY_otc",
+    "QARCNY_otc", "OMRCNY_otc", "JODCNY_otc", "BHDCNY_otc", "LBPUSD_otc",
+    # --- الشركات والأسهم OTC ---
+    "APPLE_otc", "AMAZON_otc", "ALIBABA_otc", "AMD_otc", "AMERICAN_EXPRESS_otc",
+    "BOEING_otc", "CISCO_otc", "CITIGROUP_otc", "FACEBOOK_otc", "META_otc",
+    "GOOGLE_otc", "INTEL_otc", "JOHNSON_otc", "JPMORGAN_otc", "MCDONALDS_otc",
+    "MICROSOFT_otc", "NETFLIX_otc", "NVIDIA_otc", "PFIZER_otc", "TESLA_otc",
+    "TWITTER_otc", "VISA_otc", "WALMART_otc", "EXXON_otc", "FEDEX_otc"
+]
 
-# الفريمات المدعومة (5 دقائق و 15 دقيقة)
 TIMEFRAMES = {
-    "M5 (5 دقائق)": "5m",
-    "M15 (15 دقيقة)": "15m"
+    "M5 (5 دقائق)": 300,
+    "M10 (10 دقائق)": 600
 }
 
-# ================= دالة رسم صورة الشارت والمؤشرات =================
-def generate_chart_image(df, display_name, tf_name, signal):
+def generate_chart_image(df, asset, tf_name, signal):
     plot_df = df.tail(50).reset_index(drop=True)
     fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(10, 8), sharex=True, gridspec_kw={'height_ratios': [2, 1, 1]})
     fig.patch.set_facecolor('#131722')
 
-    # 1. السعر
     ax1.set_facecolor('#131722')
-    ax1.plot(plot_df.index, plot_df['Close'], color='#2962FF', linewidth=1.5)
-    ax1.set_title(f"{display_name} | {tf_name} | {signal}", color='white', fontsize=12, fontweight='bold')
+    ax1.plot(plot_df.index, plot_df['close'], color='#2962FF', linewidth=1.5)
+    ax1.set_title(f"{asset} | {tf_name} | {signal}", color='white', fontsize=12, fontweight='bold')
     ax1.tick_params(colors='white')
     ax1.grid(True, color='#2A2E39', linestyle='--', linewidth=0.5)
 
-    # 2. ADX 7
     ax2.set_facecolor('#131722')
     ax2.plot(plot_df.index, plot_df['ADX'], color='white', linewidth=1.5, label='ADX (7)')
     ax2.axhline(40, color='#FF5252', linestyle='--', linewidth=1, label='Level 40')
@@ -72,7 +84,6 @@ def generate_chart_image(df, display_name, tf_name, signal):
     ax2.legend(loc='upper left', facecolor='#1E222D', labelcolor='white', fontsize=8)
     ax2.grid(True, color='#2A2E39', linestyle='--', linewidth=0.5)
 
-    # 3. CCI 80
     ax3.set_facecolor('#131722')
     ax3.plot(plot_df.index, plot_df['CCI'], color='#00E676', linewidth=1.5, label='CCI (80)')
     ax3.axhline(100, color='#FFAB40', linestyle='--', linewidth=1)
@@ -83,8 +94,7 @@ def generate_chart_image(df, display_name, tf_name, signal):
     ax3.grid(True, color='#2A2E39', linestyle='--', linewidth=0.5)
 
     plt.tight_layout()
-    safe_name = display_name.replace("/", "_").replace(" ", "_")
-    image_path = f"chart_{safe_name}_{int(time.time())}.png"
+    image_path = f"chart_{asset}_{int(time.time())}.png"
     plt.savefig(image_path, dpi=120, facecolor=fig.get_facecolor())
     plt.close(fig)
     return image_path
@@ -138,13 +148,16 @@ def check_strategy(df):
     if df is None or len(df) < 85:
         return None, df
 
-    adx_ind = ta.trend.ADXIndicator(high=df['High'], low=df['Low'], close=df['Close'], window=7)
+    df.columns = [c.lower() for c in df.columns]
+    if 'max' in df.columns:
+        df.rename(columns={'max': 'high', 'min': 'low'}, inplace=True)
+
+    adx_ind = ta.trend.ADXIndicator(high=df['high'], low=df['low'], close=df['close'], window=7)
     df['ADX'] = adx_ind.adx()
 
-    cci_ind = ta.trend.CCIIndicator(high=df['High'], low=df['Low'], close=df['Close'], window=80)
+    cci_ind = ta.trend.CCIIndicator(high=df['high'], low=df['low'], close=df['close'], window=80)
     df['CCI'] = cci_ind.cci()
 
-    # فحص آخر شمعة مغلقة (-2) والتي قبلها (-3) لضمان دقة الإشارة وعدم إعادة الرسم
     curr_adx = df['ADX'].iloc[-2]
     prev_adx = df['ADX'].iloc[-3]
     curr_cci = df['CCI'].iloc[-2]
@@ -159,56 +172,62 @@ def check_strategy(df):
 
     return None, df
 
-def scan_market():
+async def scan_market():
+    print("⏳ جاري الاتصال بمنصة Pocket Option لسحب أزواج OTC...")
+    client = AsyncPocketOptionClient(ssid=SSID, is_demo=IS_DEMO, enable_logging=False)
+    try:
+        await client.connect()
+        await asyncio.sleep(7)
+    except Exception as e:
+        print(f"⚠️ تفاصيل خطأ الاتصال: {e}")
+
+    if not client.is_connected:
+        err_msg = "❌ فشل الاتصال بمنصة Pocket Option! تأكد من تحديث رمز الجلسة في ملف AA.py."
+        print(err_msg)
+        send_telegram_text(err_msg)
+        return
+
     ksa_tz = timezone(timedelta(hours=3))
     now_ksa = datetime.now(ksa_tz).strftime("%I:%M:%S %p")
-    print(f"🚀 بدء جولة مسح السوق عبر GitHub الساعة {now_ksa}...")
+    print(f"🚀 تم الاتصال بنجاح! بدء مسح أزواج OTC الساعة {now_ksa}...")
 
-    # إشعار بدء المراقبة (يُرسل عند التشغيل اليدوي أو في بداية كل ساعة)
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" or datetime.now(ksa_tz).minute < 5:
         start_msg = (
-            f"🚀 <b>بدأت جولة مراقبة السوق الآن (GitHub Scanner)</b>\n\n"
-            f"📊 <b>عدد الأصول:</b> {len(ASSETS)} (فوركس، شركات، ذهب، نفط، كريبتو)\n"
-            f"⏱ <b>الفريمات:</b> M5 (5 دقائق) و M15 (15 دقيقة)\n"
-            f"📈 <b>الاستراتيجية:</b> ADX(7) > 40 + CCI(80) ±100\n"
+            f"🚀 <b>بدأت جولة مراقبة OTC - Pocket Option</b>\n\n"
+            f"📊 <b>عدد الأصول:</b> {len(ASSETS)} زوج وشركة OTC\n"
+            f"⏱ <b>الفريمات:</b> M5 و M10\n"
             f"🕒 <b>الوقت (السعودية):</b> {now_ksa}"
         )
         send_telegram_text(start_msg)
-        send_email_alert("🚀 بدأت جولة مراقبة السوق", start_msg.replace("<b>", "").replace("</b>", ""))
+        send_email_alert("🚀 جولة مراقبة OTC", start_msg.replace("<b>", "").replace("</b>", ""))
 
     signals_found = 0
 
-    for ticker, display_name in ASSETS.items():
-        for tf_name, tf_code in TIMEFRAMES.items():
+    for asset in ASSETS:
+        for tf_name, tf_seconds in TIMEFRAMES.items():
             try:
-                df = yf.download(tickers=ticker, period="5d", interval=tf_code, progress=False)
-                if df is None or df.empty:
-                    continue
-
-                if isinstance(df.columns, pd.MultiIndex):
-                    df.columns = df.columns.get_level_values(0)
-
-                if len(df) < 85:
+                df = await client.get_candles_dataframe(asset=asset, timeframe=tf_seconds, count=120)
+                if df is None or len(df) < 85:
                     continue
 
                 signal, df = check_strategy(df)
                 if signal:
                     signals_found += 1
-                    img_path = generate_chart_image(df, display_name, tf_name, signal)
+                    img_path = generate_chart_image(df, asset, tf_name, signal)
                     alert_time = datetime.now(ksa_tz).strftime("%I:%M:%S %p")
-                    entry_price = round(float(df['Close'].iloc[-1]), 5)
+                    entry_price = df['close'].iloc[-1]
 
                     caption = (
-                        f"🚨 <b>إشارة تداول جديدة</b>\n\n"
-                        f"📊 <b>الأصل:</b> {display_name}\n"
+                        f"🚨 <b>إشارة OTC جديدة - Pocket Option</b>\n\n"
+                        f"📊 <b>الأصل:</b> {asset}\n"
                         f"⏱ <b>الفريم:</b> {tf_name}\n"
                         f"🎯 <b>الإشارة:</b> {signal}\n"
-                        f"💰 <b>السعر الحالي:</b> {entry_price}\n"
+                        f"💰 <b>سعر الدخول:</b> {entry_price}\n"
                         f"🕒 <b>الوقت (السعودية):</b> {alert_time}"
                     )
                     send_telegram_photo(img_path, caption)
                     send_email_alert(
-                        f"إشارة: {display_name} ({tf_name})",
+                        f"إشارة OTC: {asset} ({tf_name})",
                         caption.replace("<b>", "").replace("</b>", ""),
                         img_path
                     )
@@ -216,10 +235,12 @@ def scan_market():
                     if os.path.exists(img_path):
                         os.remove(img_path)
 
+                await asyncio.sleep(0.25)
             except Exception:
                 continue
 
-    print(f"✅ اكتملت جولة المسح بنجاح! عدد الإشارات المكتشفة: {signals_found}")
+    print(f"✅ اكتملت جولة المسح! عدد الإشارات المكتشفة: {signals_found}")
+    await client.disconnect()
 
 if __name__ == "__main__":
-    scan_market()
+    asyncio.run(scan_market())
