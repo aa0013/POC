@@ -1,6 +1,8 @@
 import os
+import json
 import asyncio
 import time
+from urllib.parse import unquote
 from datetime import datetime, timezone, timedelta
 import smtplib
 from email.mime.text import MIMEText
@@ -33,26 +35,35 @@ TELEGRAM_TOKEN = "9260031526:AAEVuG8cM595Xcm56-nRP_5oi9ahddpMVts"
 TELEGRAM_CHAT_ID = "620712460"
 
 # ================= 3. إعدادات Pocket Option =================
-SESSION_ID = "6688ca4b89efbaa8ea7ceaff184e742b"
+RAW_COOKIE = "a%3A4%3A%7Bs%3A10%3A%22session_id%22%3Bs%3A32%3A%22f9f97dfc64b016b3d27c6ad95502666a%22%3Bs%3A10%3A%22ip_address%22%3Bs%3A14%3A%2251.235.160.243%22%3Bs%3A10%3A%22user_agent%22%3Bs%3A111%3A%22Mozilla%2F5.0%20%28Windows%20NT%2010.0%3B%20Win64%3B%20x64%29%20AppleWebKit%2F537.36%20%28KHTML%2C%20like%20Gecko%29%20Chrome%2F159.0.0.0%20Safari%2F537.36%22%3Bs%3A13%3A%22last_activity%22%3Bi%3A1798756298%3B%7D5f764ab5f4caf203c700a65b853c1fca"
+DECODED_SESSION = unquote(RAW_COOKIE)
 UID = 147490366
 IS_DEMO = True
 
-SSID = f'42["auth",{{"session":"{SESSION_ID}","isDemo":{1 if IS_DEMO else 0},"uid":{UID},"platform":1}}]'
+SSID = '42["auth",' + json.dumps({
+    "session": DECODED_SESSION,
+    "isDemo": 1 if IS_DEMO else 0,
+    "uid": UID,
+    "platform": 1
+}) + ']'
 
 TG_BASE = "https://api.telegram" + ".org/bot" + TELEGRAM_TOKEN
 SMTP_HOST = "smtp.gmail" + ".com"
 
 ASSETS = [
+    # --- أزواج العملات الرئيسية والثانوية OTC ---
     "EURUSD_otc", "GBPUSD_otc", "USDJPY_otc", "USDCHF_otc", "AUDUSD_otc",
     "USDCAD_otc", "NZDUSD_otc", "EURGBP_otc", "EURJPY_otc", "GBPJPY_otc",
     "AUDJPY_otc", "CADJPY_otc", "CHFJPY_otc", "NZDJPY_otc", "EURAUD_otc",
     "EURCAD_otc", "EURCHF_otc", "EURNZD_otc", "GBPAUD_otc", "GBPCAD_otc",
     "GBPCHF_otc", "GBPNZD_otc", "AUDCAD_otc", "AUDCHF_otc", "AUDNZD_otc",
     "CADCHF_otc", "NZDCAD_otc", "NZDCHF_otc",
+    # --- عملات إضافية وعربية/آسيوية OTC ---
     "AEDCNY_otc", "USDVND_otc", "USDRUB_otc", "USDBRL_otc", "USDINR_otc",
     "USDIDR_otc", "USDMXN_otc", "USDPHP_otc", "USDPKR_otc", "USDSGD_otc",
     "USDTHB_otc", "USDTRY_otc", "USDZAR_otc", "USDEGP_otc", "SARCNY_otc",
     "QARCNY_otc", "OMRCNY_otc", "JODCNY_otc", "BHDCNY_otc", "LBPUSD_otc",
+    # --- الشركات والأسهم OTC ---
     "APPLE_otc", "AMAZON_otc", "ALIBABA_otc", "AMD_otc", "AMERICAN_EXPRESS_otc",
     "BOEING_otc", "CISCO_otc", "CITIGROUP_otc", "FACEBOOK_otc", "META_otc",
     "GOOGLE_otc", "INTEL_otc", "JOHNSON_otc", "JPMORGAN_otc", "MCDONALDS_otc",
@@ -176,9 +187,9 @@ def check_strategy(df):
 
     return None, df
 
-async def main():
-    print("⏳ جاري الاتصال بمنصة Pocket Option...")
-    client = AsyncPocketOptionClient(ssid=SSID, is_demo=IS_DEMO, enable_logging=True)
+async def scan_market():
+    print("⏳ جاري الاتصال بمنصة Pocket Option من GitHub Actions...")
+    client = AsyncPocketOptionClient(ssid=SSID, is_demo=IS_DEMO, enable_logging=False)
     try:
         await client.connect()
         await asyncio.sleep(7)
@@ -186,70 +197,66 @@ async def main():
         print(f"⚠️ تفاصيل خطأ الاتصال: {e}")
 
     if not client.is_connected:
-        err_msg = "❌ فشل الاتصال بمنصة Pocket Option! تأكد من تحديث SESSION_ID."
+        err_msg = "❌ فشل الاتصال بمنصة Pocket Option! تأكد من تحديث RAW_COOKIE في ملف bot.py."
         print(err_msg)
         send_telegram_text(err_msg)
         return
 
     ksa_tz = timezone(timedelta(hours=3))
-    start_time = datetime.now(ksa_tz).strftime("%I:%M:%S %p")
+    now_ksa = datetime.now(ksa_tz).strftime("%I:%M:%S %p")
+    print(f"🚀 تم الاتصال بنجاح! بدء جولة المسح الساعة {now_ksa}...")
 
-    start_msg = (
-        f"🚀 <b>بدأت مراقبة السوق الآن - Pocket Option</b>\n\n"
-        f"📊 <b>عدد الأصول:</b> {len(ASSETS)} زوج وشركة OTC\n"
-        f"⏱ <b>الفريمات:</b> M5 (5 دقائق) و M10 (10 دقائق)\n"
-        f"📈 <b>الاستراتيجية:</b> ADX(7) > 40 + CCI(80) ±100\n"
-        f"🕒 <b>وقت البدء (السعودية):</b> {start_time}"
-    )
-    print("🚀 تم الاتصال بنجاح وبدأت المراقبة!")
-    send_telegram_text(start_msg)
-    send_email_alert("🚀 بدأت مراقبة Pocket Option الآن", start_msg.replace("<b>", "").replace("</b>", ""))
+    # إشعار بدء المراقبة (يُرسل عند التشغيل اليدوي أو في بداية كل ساعة)
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" or datetime.now(ksa_tz).minute < 5:
+        start_msg = (
+            f"🚀 <b>بدأت جولة مراقبة السوق - Pocket Option</b>\n\n"
+            f"📊 <b>عدد الأصول:</b> {len(ASSETS)} زوج وشركة OTC\n"
+            f"⏱ <b>الفريمات:</b> M5 (5 دقائق) و M10 (10 دقائق)\n"
+            f"🕒 <b>الوقت (السعودية):</b> {now_ksa}"
+        )
+        send_telegram_text(start_msg)
+        send_email_alert("🚀 جولة مراقبة Pocket Option", start_msg.replace("<b>", "").replace("</b>", ""))
 
-    sent_alerts = set()
+    signals_found = 0
 
-    while True:
-        for asset in ASSETS:
-            for tf_name, tf_seconds in TIMEFRAMES.items():
-                try:
-                    df = await client.get_candles_dataframe(asset=asset, timeframe=tf_seconds, count=120)
-                    if df is None or len(df) < 85:
-                        continue
-
-                    signal, df = check_strategy(df)
-                    candle_time = str(df.index[-1]) if 'time' not in df.columns else str(df['time'].iloc[-1])
-                    alert_id = f"{asset}_{tf_seconds}_{candle_time}"
-
-                    if signal and alert_id not in sent_alerts:
-                        img_path = generate_chart_image(df, asset, tf_name, signal)
-                        now_ksa = datetime.now(ksa_tz).strftime("%I:%M:%S %p")
-                        entry_price = df['close'].iloc[-1]
-
-                        caption = (
-                            f"🚨 <b>إشارة Pocket Option جديدة</b>\n\n"
-                            f"📊 <b>الأصل:</b> {asset}\n"
-                            f"⏱ <b>الفريم:</b> {tf_name}\n"
-                            f"🎯 <b>الإشارة:</b> {signal}\n"
-                            f"💰 <b>سعر الدخول:</b> {entry_price}\n"
-                            f"🕒 <b>الوقت (السعودية):</b> {now_ksa}"
-                        )
-                        send_telegram_photo(img_path, caption)
-                        send_email_alert(
-                            f"إشارة: {asset} ({tf_name})",
-                            caption.replace("<b>", "").replace("</b>", ""),
-                            img_path
-                        )
-
-                        if os.path.exists(img_path):
-                            os.remove(img_path)
-
-                        sent_alerts.add(alert_id)
-
-                    await asyncio.sleep(0.3)
-
-                except Exception:
+    for asset in ASSETS:
+        for tf_name, tf_seconds in TIMEFRAMES.items():
+            try:
+                df = await client.get_candles_dataframe(asset=asset, timeframe=tf_seconds, count=120)
+                if df is None or len(df) < 85:
                     continue
 
-        await asyncio.sleep(5)
+                signal, df = check_strategy(df)
+                if signal:
+                    signals_found += 1
+                    img_path = generate_chart_image(df, asset, tf_name, signal)
+                    alert_time = datetime.now(ksa_tz).strftime("%I:%M:%S %p")
+                    entry_price = df['close'].iloc[-1]
+
+                    caption = (
+                        f"🚨 <b>إشارة Pocket Option جديدة</b>\n\n"
+                        f"📊 <b>الأصل:</b> {asset}\n"
+                        f"⏱ <b>الفريم:</b> {tf_name}\n"
+                        f"🎯 <b>الإشارة:</b> {signal}\n"
+                        f"💰 <b>سعر الدخول:</b> {entry_price}\n"
+                        f"🕒 <b>الوقت (السعودية):</b> {alert_time}"
+                    )
+                    send_telegram_photo(img_path, caption)
+                    send_email_alert(
+                        f"إشارة: {asset} ({tf_name})",
+                        caption.replace("<b>", "").replace("</b>", ""),
+                        img_path
+                    )
+
+                    if os.path.exists(img_path):
+                        os.remove(img_path)
+
+                await asyncio.sleep(0.25)
+            except Exception:
+                continue
+
+    print(f"✅ اكتملت جولة المسح! عدد الإشارات المكتشفة: {signals_found}")
+    await client.disconnect()
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(scan_market())
